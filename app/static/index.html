@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>本地语音对话 Agent</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">LOCAL VOICE AGENT</p>
+          <h1>和你的 Agent 说句话</h1>
+          <p class="subtitle">本地语音识别 · 云端文本推理 · 流式语音回答</p>
+        </div>
+        <div id="healthBadge" class="health-badge loading">正在检查模型</div>
+      </header>
+
+      <section class="status-card" aria-live="polite">
+        <div id="statusOrb" class="status-orb idle"><span></span></div>
+        <div>
+          <p class="status-caption">当前状态</p>
+          <p id="statusLabel" class="status-label">待机</p>
+        </div>
+      </section>
+
+      <div id="notice" class="notice hidden" role="alert"></div>
+
+      <section class="controls" aria-label="会话控制">
+        <button id="connectButton" class="button primary" type="button">开始对话</button>
+        <button id="muteButton" class="button secondary" type="button" disabled>静音</button>
+        <button id="endButton" class="button danger" type="button" disabled>结束会话</button>
+      </section>
+
+      <section class="conversation-card">
+        <div class="conversation-header">
+          <h2>本次对话</h2>
+          <span>刷新页面后自动清空</span>
+        </div>
+        <div id="messages" class="messages" aria-live="polite">
+          <div id="emptyState" class="empty-state">
+            点击“开始对话”，授权麦克风后直接说话。
+          </div>
+        </div>
+      </section>
+
+      <footer>
+        音频只在当前会话中处理，不会写入磁盘。
+      </footer>
+    </main>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>
