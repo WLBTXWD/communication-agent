@@ -43,7 +43,11 @@ LLM_MODEL=你的模型名称
 ASR_DEVICE=auto
 EDGE_TTS_VOICE=zh-CN-XiaoxiaoNeural
 AGENT_SYSTEM_PROMPT=你是一个友好、简洁的中文语音助手。
+BARGE_IN_CONFIRM_MS=600
+BARGE_IN_MIN_RMS_DB=-38
 ```
+
+`BARGE_IN_CONFIRM_MS` 和 `BARGE_IN_MIN_RMS_DB` 只影响 Agent 朗读期间的用户打断：默认要求检测到连续约 600ms、且音量高于 -38dBFS 的语音才停止旧回答。普通待机识别不受影响。
 
 ## 下载模型
 
@@ -108,4 +112,14 @@ uv run python -c "import torch; print(torch.cuda.is_available(), torch.version.c
 
 ### Agent 的声音触发了自己
 
-页面已请求浏览器开启回声消除。仍出现误触发时，建议使用耳机，或降低扬声器音量。
+页面已请求浏览器开启回声消除，并在朗读期间启用二次确认。如果仍出现误触发，可以逐步提高确认时长或音量门槛：
+
+```dotenv
+# 更不容易被短噪声触发，但真正插话的确认会稍慢
+BARGE_IN_CONFIRM_MS=800
+
+# 数值越接近 0，要求用户声音越响；建议每次调整 3dB
+BARGE_IN_MIN_RMS_DB=-35
+```
+
+修改后重启服务。若仍有回声误触发，建议使用耳机或降低扬声器音量。

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
+from array import array
 from collections import deque
 from typing import Any
 
@@ -52,6 +54,10 @@ class ConversationSession:
         self._pre_roll: deque[bytes] = deque(maxlen=pre_roll_chunks)
         self._utterance: bytearray | None = None
         self._speech_active = False
+        self._speech_duration_ms = 0
+        self._barge_in_loud_ms = 0
+        self._barge_in_confirmed = False
+        self._client_playing_audio = False
 
         self._turn_counter = 0
         self._active_turn_id: int | None = None
@@ -109,6 +115,7 @@ class ConversationSession:
         if self._utterance is not None:
             self._utterance.clear()
         self._utterance = None
+        self._client_playing_audio = False
         self._history.clear()
 
     async def _receive_control(self, raw: str) -> bool:
@@ -117,7 +124,16 @@ class ConversationSession:
         except json.JSONDecodeError:
             await self._send_error("invalid_message", "收到无法解析的控制消息")
             return False
-        return message.get("type") == "session.end"
+        message_type = message.get("type")
+        if message_type == "playback.started":
+            self._client_playing_audio = True
+            return False
+        if message_type == "playback.ended":
+            self._client_playing_audio = False
+            if self._speech_active and not self._barge_in_confirmed:
+                self._barge_in_confirmed = True
+            return False
+        return message_type == "session.end"
 
     async def _receive_audio(self, pcm: bytes) -> None:
         self._vad_buffer.extend(pcm)
@@ -127,30 +143,77 @@ class ConversationSession:
             await self._process_vad_chunk(chunk)
 
     async def _process_vad_chunk(self, chunk: bytes) -> None:
+        chunk_rms_db = _pcm_rms_dbfs(chunk)
         if self._speech_active:
             assert self._utterance is not None
             self._utterance.extend(chunk)
+            self._speech_duration_ms += self.settings.vad_chunk_ms
+            self._update_barge_in_loudness(chunk_rms_db)
         else:
             self._pre_roll.append(chunk)
 
         events = await self.vad.process(chunk)
+        speech_ended = False
         for event in events:
             if event.speech_started and not self._speech_active:
                 self._speech_active = True
                 self._utterance = bytearray().join(self._pre_roll)
                 self._pre_roll.clear()
-                await self._interrupt_active_turn()
-                await self._send_status("listening", "检测到说话")
+                self._speech_duration_ms = self.settings.vad_chunk_ms
+                self._barge_in_loud_ms = 0
+                self._update_barge_in_loudness(chunk_rms_db)
+                self._barge_in_confirmed = not self._client_playing_audio
+                if self._barge_in_confirmed:
+                    await self._interrupt_active_turn()
+                    await self._send_status("listening", "检测到说话")
 
             if event.speech_ended and self._speech_active:
+                speech_ended = True
+
+        if (
+            self._speech_active
+            and self._client_playing_audio
+            and not self._barge_in_confirmed
+            and self._barge_in_loud_ms >= self.settings.barge_in_confirm_ms
+        ):
+            self._barge_in_confirmed = True
+            await self._interrupt_active_turn()
+            await self._send_status("listening", "检测到持续说话，已停止朗读")
+
+        if speech_ended:
+            if (
+                self._barge_in_confirmed
+                and self._speech_duration_ms >= self.settings.min_utterance_ms
+            ):
                 self._finalize_utterance()
+            else:
+                self._discard_utterance()
 
         if (
             self._speech_active
             and self._utterance is not None
             and len(self._utterance) >= self._max_utterance_bytes
         ):
-            self._finalize_utterance()
+            if self._barge_in_confirmed:
+                self._finalize_utterance()
+            else:
+                self._discard_utterance()
+
+    def _update_barge_in_loudness(self, chunk_rms_db: float) -> None:
+        if chunk_rms_db >= self.settings.barge_in_min_rms_db:
+            self._barge_in_loud_ms += self.settings.vad_chunk_ms
+        else:
+            self._barge_in_loud_ms = 0
+
+    def _discard_utterance(self) -> None:
+        if self._utterance is not None:
+            self._utterance.clear()
+        self._utterance = None
+        self._speech_active = False
+        self._speech_duration_ms = 0
+        self._barge_in_loud_ms = 0
+        self._barge_in_confirmed = False
+        self._pre_roll.clear()
 
     def _finalize_utterance(self) -> None:
         if not self._utterance:
@@ -161,6 +224,9 @@ class ConversationSession:
         self._utterance.clear()
         self._utterance = None
         self._speech_active = False
+        self._speech_duration_ms = 0
+        self._barge_in_loud_ms = 0
+        self._barge_in_confirmed = False
         self._pre_roll.clear()
         self._launch_turn(audio)
 
@@ -362,3 +428,18 @@ class ConversationSession:
     async def _send_json(self, message: dict[str, Any]) -> None:
         async with self._send_lock:
             await self.websocket.send_json(message)
+
+
+def _pcm_rms_dbfs(pcm: bytes) -> float:
+    if len(pcm) < 2:
+        return -math.inf
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    samples = array("h")
+    samples.frombytes(pcm)
+    if not samples:
+        return -math.inf
+    mean_square = sum(sample * sample for sample in samples) / len(samples)
+    if mean_square <= 0:
+        return -math.inf
+    return 20 * math.log10(math.sqrt(mean_square) / 32768.0)

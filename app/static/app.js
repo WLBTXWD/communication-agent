@@ -24,9 +24,13 @@ const transcriptNodes = new Map();
 const cancelledTurns = new Set();
 const audioMetadata = [];
 const playbackQueue = [];
+const completedAudioTurns = new Set();
 let playbackGeneration = 0;
 let activeSource = null;
 let playing = false;
+let playbackTurnId = null;
+let playbackActiveNotified = false;
+let pendingAudioDecodes = 0;
 
 function setStatus(state, label) {
   elements.statusOrb.className = `status-orb ${state}`;
@@ -132,7 +136,15 @@ async function connect() {
 async function handleSocketMessage(event) {
   if (typeof event.data !== "string") {
     const metadata = audioMetadata.shift();
-    if (metadata && !metadata.discard) await enqueueAudio(metadata, event.data);
+    if (metadata && !metadata.discard) {
+      pendingAudioDecodes += 1;
+      try {
+        await enqueueAudio(metadata, event.data);
+      } finally {
+        pendingAudioDecodes -= 1;
+        finishPlaybackIfComplete(metadata.turnId);
+      }
+    }
     return;
   }
 
@@ -159,6 +171,7 @@ async function handleSocketMessage(event) {
       showNotice(message.message, true);
       break;
     case "error":
+      if (message.turnId) stopPlayback();
       showNotice(message.message);
       setStatus("error", message.recoverable ? "本轮出现错误" : "配置错误");
       break;
@@ -191,6 +204,10 @@ function renderTranscript(message) {
   const suffix = message.interrupted ? " · 已打断" : message.final ? "" : " · 生成中";
   record.meta.textContent = `${speaker}${suffix}`;
   elements.messages.scrollTop = elements.messages.scrollHeight;
+  if (message.role === "assistant" && message.final && !message.interrupted) {
+    completedAudioTurns.add(message.turnId);
+    finishPlaybackIfComplete(message.turnId);
+  }
 }
 
 async function enqueueAudio(metadata, arrayBuffer) {
@@ -198,7 +215,7 @@ async function enqueueAudio(metadata, arrayBuffer) {
   try {
     const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
     if (generation !== playbackGeneration || cancelledTurns.has(metadata.turnId)) return;
-    playbackQueue.push({ decoded, generation });
+    playbackQueue.push({ decoded, generation, turnId: metadata.turnId });
     playNext();
   } catch (error) {
     showNotice(`浏览器无法解码语音：${error.message || error}`, true);
@@ -212,14 +229,44 @@ function playNext() {
   const source = audioContext.createBufferSource();
   source.buffer = item.decoded;
   source.connect(audioContext.destination);
+  notifyPlaybackStarted(item.turnId);
   activeSource = source;
   playing = true;
   source.onended = () => {
     if (activeSource === source) activeSource = null;
     playing = false;
-    playNext();
+    if (playbackQueue.length) playNext();
+    else finishPlaybackIfComplete(item.turnId);
   };
   source.start();
+}
+
+function sendPlaybackControl(type) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type }));
+}
+
+function notifyPlaybackStarted(turnId) {
+  playbackTurnId = turnId;
+  if (!playbackActiveNotified) {
+    playbackActiveNotified = true;
+    sendPlaybackControl("playback.started");
+  }
+}
+
+function finishPlaybackIfComplete(turnId) {
+  if (
+    playbackActiveNotified
+    && playbackTurnId === turnId
+    && completedAudioTurns.has(turnId)
+    && !playing
+    && playbackQueue.length === 0
+    && pendingAudioDecodes === 0
+  ) {
+    sendPlaybackControl("playback.ended");
+    playbackActiveNotified = false;
+    playbackTurnId = null;
+    completedAudioTurns.delete(turnId);
+  }
 }
 
 function stopPlayback() {
@@ -232,6 +279,10 @@ function stopPlayback() {
     activeSource = null;
   }
   playing = false;
+  if (playbackActiveNotified) sendPlaybackControl("playback.ended");
+  playbackActiveNotified = false;
+  playbackTurnId = null;
+  completedAudioTurns.clear();
 }
 
 function toggleMute() {

@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     vad_chunk_ms: int = 200
     max_utterance_seconds: int = 30
     pre_roll_ms: int = 800
+    min_utterance_ms: int = 300
+    barge_in_confirm_ms: int = 600
+    barge_in_min_rms_db: float = -38.0
 
     @property
     def llm_configured(self) -> bool:
